@@ -382,20 +382,22 @@ def _ensure_fasttrack_skips_marked(api: Any) -> None:
 
 def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) -> str:
     """
-    Create prerouting mangle marks + simple queue for per-MAC upload/download counters.
+    Create prerouting mangle rules for per-MAC upload/download byte counters.
     Prerouting runs BEFORE filter/forward FastTrack, so marked connections skip FastTrack
-    and actually hit the Simple Queue.
-    Returns queue .id.
+    and every packet in both directions is counted directly on the mangle rules:
+      - pre-src-conn: marks the bidirectional connection on first packet from MAC
+      - pre-up:       counts upload bytes (packets from MAC)
+      - pre-conn-pkt: counts total bytes (upload + download) for the marked connection
+    Returns a marker id (`mangle:<mark>`) stored in Device.mikrotik_queue_id.
     """
+    del existing_queue_id
     mac = normalize_mac(mac)
     comment = _traffic_comment(mac)
     mark = _mark_name(mac)
-    qname = f"im-traffic-{mark}"[:60]
 
     with mikrotik_api() as api:
         _ensure_fasttrack_skips_marked(api)
         mangle = api.path("/ip/firewall/mangle")
-        queues = api.path("/queue/simple")
 
         wanted_rules = [
             {
@@ -406,6 +408,14 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
                     "new-connection-mark": mark,
                     "src-mac-address": mac,
                     "passthrough": "yes",
+                },
+            },
+            {
+                "action": "passthrough",
+                "key": "pre-up",
+                "params": {
+                    "connection-mark": mark,
+                    "src-mac-address": mac,
                 },
             },
             {
@@ -420,7 +430,7 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
         ]
         wanted_comments = {f"{comment}|{spec['key']}" for spec in wanted_rules}
 
-        # Clean up legacy forward-chain mangle rules for this MAC (which ran after FastTrack)
+        # Clean up legacy/obsolete mangle rules for this MAC
         present: set[str] = set()
         for row in list(mangle):
             c = str(row.get("comment") or "")
@@ -447,141 +457,47 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
             except TrapError as exc:
                 logger.warning("mangle %s failed for %s: %s", spec["key"], mac, exc)
 
-        ip = _lookup_ip_for_mac(api, mac)
-        desired_target = f"{ip}/32" if ip else "0.0.0.0/0"
-
-        queue_row: dict[str, Any] | None = None
-        all_queues = list(queues)
-        if existing_queue_id:
-            for row in all_queues:
-                if row.get(".id") == existing_queue_id:
-                    queue_row = row
-                    break
-        if queue_row is None:
-            for row in all_queues:
-                if row.get("comment") == comment or row.get("name") == qname:
-                    queue_row = row
-                    break
-
-        queue_id: str | None = queue_row.get(".id") if queue_row else None
-
-        if queue_row is not None and ip:
-            cur_target = str(queue_row.get("target") or "")
-            if cur_target != desired_target:
-                try:
-                    queues.update(**{".id": queue_id, "target": desired_target})
-                except TrapError:
-                    pass
-
-        if not queue_id:
-            try:
-                ret = queues.add(
-                    name=qname,
-                    **{"packet-marks": mark},
-                    target=desired_target,
-                    comment=comment,
-                )
-            except TrapError:
-                ret = queues.add(
-                    name=qname,
-                    **{"packet-marks": mark},
-                    target="0.0.0.0/0",
-                    comment=comment,
-                )
-            if isinstance(ret, str):
-                queue_id = ret
-            elif isinstance(ret, dict) and ret.get("ret"):
-                queue_id = str(ret["ret"])
-            else:
-                for row in queues:
-                    if row.get("comment") == comment or row.get("name") == qname:
-                        queue_id = row.get(".id")
-                        break
-            if not queue_id:
-                raise RuntimeError("Traffic queue sa nepodarilo vytvoriť")
-            logger.info("Created traffic queue %s for %s (target=%s)", queue_id, mac, desired_target)
-
-        if queue_row and queue_row.get("name"):
-            qname = str(queue_row["name"])
-        try:
-            enable_queue_graphing(qname)
-        except Exception:  # noqa: BLE001
-            logger.warning("Could not enable graphing for %s", qname, exc_info=True)
-
-        return queue_id
-
-
-def _parse_queue_bytes(raw: Any) -> tuple[int, int]:
-    """
-    MikroTik simple queue bytes are 'upload/download' (or 'upload,download' on some ROS versions).
-    Upload = from target client, download = to target client.
-    """
-    if raw is None:
-        return 0, 0
-    text = str(raw).strip()
-    for sep in ("/", ","):
-        if sep in text:
-            left, right = text.split(sep, 1)
-            try:
-                return int(left.strip()), int(right.strip())
-            except ValueError:
-                return 0, 0
-    try:
-        return 0, int(text)
-    except ValueError:
-        return 0, 0
-
-
-def _queue_stat_rows(api: Any) -> list[dict[str, Any]]:
-    """
-    Fetch simple queue rows with counters.
-    Plain /queue/simple already includes bytes + name + comment on RouterOS API;
-    passing stats="" omits comment on RouterOS so only use it as fallback.
-    """
-    try:
-        rows = list(api.path("/queue/simple"))
-        if rows and any("bytes" in r for r in rows):
-            return rows
-    except Exception:  # noqa: BLE001
-        logger.debug("queue simple list failed", exc_info=True)
-    try:
-        return list(api("/queue/simple/print", **{"stats": ""}))
-    except Exception:  # noqa: BLE001
-        return []
+        return f"mangle:{mark}"
 
 
 def get_traffic_by_mac(macs: list[str]) -> dict[str, dict[str, int]]:
     """
-    Returns {MAC: {upload_bytes, download_bytes}} for known accounting queues.
-    Matches by either comment or queue name (`im-traffic-im<mac>`).
+    Returns {MAC: {upload_bytes, download_bytes}} from prerouting mangle counters.
     """
     wanted = {normalize_mac(m) for m in macs}
-    name_to_mac = {f"im-traffic-{_mark_name(m)}"[:60]: m for m in wanted}
     out: dict[str, dict[str, int]] = {m: {"upload_bytes": 0, "download_bytes": 0} for m in wanted}
     if not is_configured() or not wanted:
         return out
 
+    up_map: dict[str, int] = {}
+    total_map: dict[str, int] = {}
+
     with mikrotik_api() as api:
-        for row in _queue_stat_rows(api):
-            mac: str | None = None
+        for row in api.path("/ip/firewall/mangle"):
             comment = str(row.get("comment") or "")
-            if comment.startswith("internet-manager-traffic:"):
-                cand = comment.replace("internet-manager-traffic:", "", 1).split("|", 1)[0].upper()
-                if cand in wanted:
-                    mac = cand
-            if mac is None:
-                qname = str(row.get("name") or "")
-                mac = name_to_mac.get(qname)
-            if mac is None:
+            if not comment.startswith("internet-manager-traffic:"):
                 continue
-            upload, download = _parse_queue_bytes(row.get("bytes"))
-            if upload == 0 and download == 0:
-                try:
-                    upload = int(row.get("uploaded") or row.get("bytes-out") or 0)
-                    download = int(row.get("downloaded") or row.get("bytes-in") or 0)
-                except (TypeError, ValueError):
-                    pass
-            out[mac] = {"upload_bytes": upload, "download_bytes": download}
+            rest = comment.replace("internet-manager-traffic:", "", 1)
+            if "|" not in rest:
+                continue
+            mac_raw, key = rest.split("|", 1)
+            mac = mac_raw.upper()
+            if mac not in wanted:
+                continue
+            try:
+                b = int(row.get("bytes") or 0)
+            except (TypeError, ValueError):
+                b = 0
+            if key == "pre-up":
+                up_map[mac] = b
+            elif key == "pre-conn-pkt":
+                total_map[mac] = b
+
+    for mac in wanted:
+        up = up_map.get(mac, 0)
+        total = total_map.get(mac, 0)
+        down = max(0, total - up)
+        out[mac] = {"upload_bytes": up, "download_bytes": down}
     return out
 
 
@@ -589,17 +505,17 @@ def reset_traffic_counters(mac: str) -> None:
     mac = normalize_mac(mac)
     comment = _traffic_comment(mac)
     with mikrotik_api() as api:
-        queues = api.path("/queue/simple")
-        for row in queues:
-            if row.get("comment") == comment:
-                try:
-                    queues.reset(**{".id": row[".id"]})
-                except Exception:  # noqa: BLE001
-                    try:
-                        api("/queue/simple/reset-counters", **{".id": row[".id"]})
-                    except Exception:  # noqa: BLE001
-                        api("/queue/simple/reset", **{"numbers": row[".id"]})
-                return
+        mangle = api.path("/ip/firewall/mangle")
+        ids = [
+            row[".id"]
+            for row in mangle
+            if str(row.get("comment") or "").startswith(f"{comment}|")
+        ]
+        for rid in ids:
+            try:
+                api("/ip/firewall/mangle/reset-counters", **{"numbers": rid})
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def remove_traffic_accounting(mac: str) -> None:

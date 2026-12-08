@@ -382,13 +382,15 @@ def _ensure_fasttrack_skips_marked(api: Any) -> None:
 
 def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) -> str:
     """
-    Create mangle marks + simple queue for per-MAC upload/download counters.
-    Marks both src-mac and dst-mac so download+upload count.
+    Create prerouting mangle marks + simple queue for per-MAC upload/download counters.
+    Prerouting runs BEFORE filter/forward FastTrack, so marked connections skip FastTrack
+    and actually hit the Simple Queue.
     Returns queue .id.
     """
     mac = normalize_mac(mac)
     comment = _traffic_comment(mac)
     mark = _mark_name(mac)
+    qname = f"im-traffic-{mark}"[:60]
 
     with mikrotik_api() as api:
         _ensure_fasttrack_skips_marked(api)
@@ -396,81 +398,48 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
         queues = api.path("/queue/simple")
 
         wanted_rules = [
-            # connection marks both directions
             {
                 "action": "mark-connection",
-                "key": "src-conn",
+                "key": "pre-src-conn",
                 "params": {
+                    "connection-mark": "no-mark",
                     "new-connection-mark": mark,
                     "src-mac-address": mac,
                     "passthrough": "yes",
                 },
             },
             {
-                "action": "mark-connection",
-                "key": "dst-conn",
-                "params": {
-                    "new-connection-mark": mark,
-                    "dst-mac-address": mac,
-                    "passthrough": "yes",
-                },
-            },
-            # packet marks from connection + direct MAC (HW/fast-path edge cases)
-            {
                 "action": "mark-packet",
-                "key": "conn-pkt",
+                "key": "pre-conn-pkt",
                 "params": {
                     "new-packet-mark": mark,
                     "connection-mark": mark,
                     "passthrough": "yes",
                 },
             },
-            {
-                "action": "mark-packet",
-                "key": "src-pkt",
-                "params": {
-                    "new-packet-mark": mark,
-                    "src-mac-address": mac,
-                    "passthrough": "yes",
-                },
-            },
-            {
-                "action": "mark-packet",
-                "key": "dst-pkt",
-                "params": {
-                    "new-packet-mark": mark,
-                    "dst-mac-address": mac,
-                    "passthrough": "yes",
-                },
-            },
         ]
+        wanted_comments = {f"{comment}|{spec['key']}" for spec in wanted_rules}
 
-        existing_comments = [
-            str(row.get("comment") or "")
-            for row in mangle
-            if str(row.get("comment") or "").startswith(comment)
-        ]
-        # Remove old incomplete set (comment exactly == comment without suffix) then recreate full set
-        legacy = [row for row in list(mangle) if row.get("comment") == comment]
-        if legacy and not any(c.startswith(f"{comment}|") for c in existing_comments):
-            for row in legacy:
-                try:
-                    mangle.remove(row[".id"])
-                except TrapError:
-                    pass
+        # Clean up legacy forward-chain mangle rules for this MAC (which ran after FastTrack)
+        present: set[str] = set()
+        for row in list(mangle):
+            c = str(row.get("comment") or "")
+            if c == comment or c.startswith(f"{comment}|"):
+                if c not in wanted_comments or row.get("chain") != "prerouting":
+                    try:
+                        mangle.remove(row[".id"])
+                    except TrapError:
+                        pass
+                else:
+                    present.add(c)
 
-        present = {
-            str(row.get("comment") or "")
-            for row in mangle
-            if str(row.get("comment") or "").startswith(comment)
-        }
         for spec in wanted_rules:
             tagged = f"{comment}|{spec['key']}"
             if tagged in present:
                 continue
             try:
                 mangle.add(
-                    chain="forward",
+                    chain="prerouting",
                     action=spec["action"],
                     comment=tagged,
                     **spec["params"],
@@ -478,33 +447,43 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
             except TrapError as exc:
                 logger.warning("mangle %s failed for %s: %s", spec["key"], mac, exc)
 
-        queue_id = existing_queue_id
-        if queue_id:
-            found = False
-            for row in queues:
-                if row.get(".id") == queue_id:
-                    found = True
-                    break
-            if not found:
-                queue_id = None
+        ip = _lookup_ip_for_mac(api, mac)
+        desired_target = f"{ip}/32" if ip else "0.0.0.0/0"
 
-        if not queue_id:
-            for row in queues:
-                if row.get("comment") == comment or row.get("name") == f"im-traffic-{mark}":
-                    queue_id = row.get(".id")
+        queue_row: dict[str, Any] | None = None
+        all_queues = list(queues)
+        if existing_queue_id:
+            for row in all_queues:
+                if row.get(".id") == existing_queue_id:
+                    queue_row = row
                     break
+        if queue_row is None:
+            for row in all_queues:
+                if row.get("comment") == comment or row.get("name") == qname:
+                    queue_row = row
+                    break
+
+        queue_id: str | None = queue_row.get(".id") if queue_row else None
+
+        if queue_row is not None and ip:
+            cur_target = str(queue_row.get("target") or "")
+            if cur_target != desired_target:
+                try:
+                    queues.update(**{".id": queue_id, "target": desired_target})
+                except TrapError:
+                    pass
 
         if not queue_id:
             try:
                 ret = queues.add(
-                    name=f"im-traffic-{mark}"[:60],
+                    name=qname,
                     **{"packet-marks": mark},
-                    target="",
+                    target=desired_target,
                     comment=comment,
                 )
             except TrapError:
                 ret = queues.add(
-                    name=f"im-traffic-{mark}"[:60],
+                    name=qname,
                     **{"packet-marks": mark},
                     target="0.0.0.0/0",
                     comment=comment,
@@ -515,18 +494,15 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
                 queue_id = str(ret["ret"])
             else:
                 for row in queues:
-                    if row.get("comment") == comment:
+                    if row.get("comment") == comment or row.get("name") == qname:
                         queue_id = row.get(".id")
                         break
             if not queue_id:
                 raise RuntimeError("Traffic queue sa nepodarilo vytvoriť")
-            logger.info("Created traffic queue %s for %s", queue_id, mac)
+            logger.info("Created traffic queue %s for %s (target=%s)", queue_id, mac, desired_target)
 
-        qname = f"im-traffic-{mark}"[:60]
-        for row in queues:
-            if row.get(".id") == queue_id and row.get("name"):
-                qname = str(row["name"])
-                break
+        if queue_row and queue_row.get("name"):
+            qname = str(queue_row["name"])
         try:
             enable_queue_graphing(qname)
         except Exception:  # noqa: BLE001
@@ -537,18 +513,19 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
 
 def _parse_queue_bytes(raw: Any) -> tuple[int, int]:
     """
-    MikroTik simple queue bytes are usually 'upload/download'.
-    Upload = from client, download = to client.
+    MikroTik simple queue bytes are 'upload/download' (or 'upload,download' on some ROS versions).
+    Upload = from target client, download = to target client.
     """
     if raw is None:
         return 0, 0
     text = str(raw).strip()
-    if "/" in text:
-        left, right = text.split("/", 1)
-        try:
-            return int(left), int(right)
-        except ValueError:
-            return 0, 0
+    for sep in ("/", ","):
+        if sep in text:
+            left, right = text.split(sep, 1)
+            try:
+                return int(left.strip()), int(right.strip())
+            except ValueError:
+                return 0, 0
     try:
         return 0, int(text)
     except ValueError:
@@ -556,15 +533,19 @@ def _parse_queue_bytes(raw: Any) -> tuple[int, int]:
 
 
 def _queue_stat_rows(api: Any) -> list[dict[str, Any]]:
-    """RouterOS often hides counters unless print includes stats."""
+    """
+    Fetch simple queue rows with counters.
+    Plain /queue/simple already includes bytes + name + comment on RouterOS API;
+    passing stats="" omits comment on RouterOS so only use it as fallback.
+    """
     try:
-        rows = list(api("/queue/simple/print", **{"stats": ""}))
-        if rows:
+        rows = list(api.path("/queue/simple"))
+        if rows and any("bytes" in r for r in rows):
             return rows
     except Exception:  # noqa: BLE001
-        logger.debug("queue print stats failed", exc_info=True)
+        logger.debug("queue simple list failed", exc_info=True)
     try:
-        return list(api.path("/queue/simple"))
+        return list(api("/queue/simple/print", **{"stats": ""}))
     except Exception:  # noqa: BLE001
         return []
 
@@ -572,20 +553,26 @@ def _queue_stat_rows(api: Any) -> list[dict[str, Any]]:
 def get_traffic_by_mac(macs: list[str]) -> dict[str, dict[str, int]]:
     """
     Returns {MAC: {upload_bytes, download_bytes}} for known accounting queues.
+    Matches by either comment or queue name (`im-traffic-im<mac>`).
     """
     wanted = {normalize_mac(m) for m in macs}
+    name_to_mac = {f"im-traffic-{_mark_name(m)}"[:60]: m for m in wanted}
     out: dict[str, dict[str, int]] = {m: {"upload_bytes": 0, "download_bytes": 0} for m in wanted}
     if not is_configured() or not wanted:
         return out
 
     with mikrotik_api() as api:
         for row in _queue_stat_rows(api):
+            mac: str | None = None
             comment = str(row.get("comment") or "")
-            if not comment.startswith("internet-manager-traffic:"):
-                continue
-            # comment may be plain or with |suffix from older code — only plain on queues
-            mac = comment.replace("internet-manager-traffic:", "", 1).split("|", 1)[0].upper()
-            if mac not in wanted:
+            if comment.startswith("internet-manager-traffic:"):
+                cand = comment.replace("internet-manager-traffic:", "", 1).split("|", 1)[0].upper()
+                if cand in wanted:
+                    mac = cand
+            if mac is None:
+                qname = str(row.get("name") or "")
+                mac = name_to_mac.get(qname)
+            if mac is None:
                 continue
             upload, download = _parse_queue_bytes(row.get("bytes"))
             if upload == 0 and download == 0:

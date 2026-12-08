@@ -87,7 +87,7 @@ def ping() -> tuple[bool, str | None]:
             r = client.get("/control/status")
             r.raise_for_status()
             data = r.json()
-            version = data.get("version", "?")
+            version = str(data.get("version", "?")).lstrip("v")
             protection = data.get("protection_enabled")
             extra = "" if protection else " | OCHRANA VYPNUTÁ"
             return True, f"OK (v{version}){extra}"
@@ -133,48 +133,37 @@ def find_client_by_mac(mac: str) -> dict[str, Any] | None:
     return None
 
 
-def _blocked_services_payload(blocked: bool) -> Any:
-    """
-    AdGuard Home 0.107+ wants {"ids": [...], "schedule": {...}}.
-    Older versions accept a plain string list.
-    """
-    if not blocked:
-        # try modern empty shape first; callers may fall back
-        return {"ids": [], "schedule": {"time_zone": "Local"}}
-    return {
-        "ids": SOCIAL_SERVICE_IDS,
-        "schedule": {"time_zone": "Local"},
-    }
-
-
 def _client_payload(
     name: str,
     ids: list[str],
     blocked: bool,
-    domains: list[str],
-    *,
-    modern_services: bool = True,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {
+    """Build AdGuard Home v1.0+ Client payload matching OpenAPI schema."""
+    return {
         "name": name,
         "ids": ids,
         "use_global_settings": False,
         "filtering_enabled": True,
         "safebrowsing_enabled": False,
         "parental_enabled": False,
-        "safesearch_enabled": False,
+        "safe_search": {
+            "enabled": False,
+            "bing": False,
+            "duckduckgo": False,
+            "ecosia": False,
+            "google": False,
+            "pixabay": False,
+            "yandex": False,
+            "youtube": False,
+        },
         "use_global_blocked_services": not blocked,
+        "blocked_services": list(SOCIAL_SERVICE_IDS) if blocked else [],
+        "blocked_services_schedule": {"time_zone": "Local"},
         "upstreams": [],
         "tags": ["user_child"] if blocked else [],
-        "blocked_hosts": [d.strip().lower().lstrip(".") for d in domains] if blocked else [],
         "ignore_querylog": False,
         "ignore_statistics": False,
     }
-    if modern_services:
-        payload["blocked_services"] = _blocked_services_payload(blocked)
-    else:
-        payload["blocked_services"] = SOCIAL_SERVICE_IDS if blocked else []
-    return payload
 
 
 def set_social_blocked(
@@ -188,11 +177,13 @@ def set_social_blocked(
     Create/update an AdGuard client for the device.
     Client ids should include MAC and current IP.
     DNS queries must come from that device IP (not only via router DNS proxy).
+    Note: AdGuard Home Client API blocks per-client via blocked_services; `domains`
+    is accepted for caller compatibility.
     """
+    del domains
     ensure_protection_on()
 
     mac_n = mac.upper().replace("-", ":")
-    domains = domains or DEFAULT_SOCIAL_DOMAINS
     existing = find_client_by_mac(mac_n)
     name = existing["name"] if existing else f"im-{mac_n}"
 
@@ -212,30 +203,17 @@ def set_social_blocked(
         seen.add(key)
         uniq_ids.append(i)
 
+    payload = _client_payload(name, uniq_ids, blocked)
     with _client() as client:
-        # Try modern blocked_services object, then legacy list
-        last_error: Exception | None = None
-        for modern in (True, False):
-            payload = _client_payload(name, uniq_ids, blocked, domains, modern_services=modern)
-            try:
-                if existing:
-                    r = client.post(
-                        "/control/clients/update",
-                        json={"name": existing["name"], "data": payload},
-                    )
-                    r.raise_for_status()
-                else:
-                    r = client.post("/control/clients/add", json=payload)
-                    r.raise_for_status()
-                    existing = {"name": name}
-                last_error = None
-                break
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-                logger.warning("AdGuard client update failed (modern=%s): %s", modern, exc)
-
-        if last_error:
-            raise last_error
+        if existing:
+            r = client.post(
+                "/control/clients/update",
+                json={"name": existing["name"], "data": payload},
+            )
+            r.raise_for_status()
+        else:
+            r = client.post("/control/clients/add", json=payload)
+            r.raise_for_status()
 
     logger.info(
         "AdGuard social blocked=%s client=%s ids=%s",
@@ -243,3 +221,22 @@ def set_social_blocked(
         name,
         uniq_ids,
     )
+
+
+def remove_client_by_mac(mac: str) -> None:
+    """Remove Internet Manager-created AdGuard client (`im-<MAC>`) when a device is deleted."""
+    if not is_configured():
+        return
+    mac_n = mac.upper().replace("-", ":")
+    existing = find_client_by_mac(mac_n)
+    if not existing:
+        return
+    client_name = str(existing.get("name") or "")
+    if not client_name.startswith("im-"):
+        # Don't delete a manually created AdGuard client; only unblock social services on it.
+        set_social_blocked(mac_n, False)
+        return
+    with _client() as client:
+        r = client.post("/control/clients/delete", json={"name": client_name})
+        r.raise_for_status()
+    logger.info("AdGuard client deleted: %s", client_name)

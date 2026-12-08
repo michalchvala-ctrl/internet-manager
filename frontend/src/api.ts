@@ -78,14 +78,38 @@ export type Status = {
 };
 
 const TOKEN_KEY = "im_token";
+const TOKEN_REFRESHED_KEY = "im_token_refreshed_at";
+
+export const UNAUTHORIZED_EVENT = "im:unauthorized";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
 export function setToken(token: string | null) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(TOKEN_REFRESHED_KEY, String(Date.now()));
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_REFRESHED_KEY);
+  }
+}
+
+export function shouldRefreshToken(): boolean {
+  if (!getToken()) return false;
+  const last = Number(localStorage.getItem(TOKEN_REFRESHED_KEY) || "0");
+  // Refresh at most once every 24 hours
+  return !last || Date.now() - last > 24 * 60 * 60 * 1000;
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -100,7 +124,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   try {
     res = await fetch(path, { ...options, headers });
   } catch {
-    throw new Error("Sieťová chyba – skús to znova (alebo otvor appku cez LAN IP Unraidu).");
+    throw new ApiError("Sieťová chyba – skús to znova (alebo otvor appku cez LAN IP Unraidu).", 0);
   }
 
   if (res.status === 204) return undefined as T;
@@ -116,9 +140,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
+    if (res.status === 401 && path !== "/api/auth/login") {
+      setToken(null);
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+      throw new ApiError("Prihlásenie vypršalo – prihlás sa znova.", 401);
+    }
     if (res.status === 502 || res.status === 504) {
-      throw new Error(
-        "Server nestihl odpovedať (502). Skús cez LAN: http://192.168.1.10:8624 alebo skontroluj Cloudflare timeout.",
+      throw new ApiError(
+        "Server nestihol odpovedať (502/504). Skús aplikáciu otvoriť cez lokálnu LAN IP alebo skontroluj pripojenie.",
+        res.status,
       );
     }
     const detail =
@@ -127,7 +157,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         : text.trim().startsWith("<")
           ? `Chyba ${res.status} od proxy`
           : text.trim().slice(0, 200) || `Chyba ${res.status}`;
-    throw new Error(detail);
+    throw new ApiError(detail, res.status);
   }
   return data as T;
 }
@@ -144,6 +174,7 @@ export const api = {
     });
   },
   me: () => request<User>("/api/auth/me"),
+  refreshToken: () => request<{ access_token: string }>("/api/auth/refresh", { method: "POST" }),
   users: () => request<User[]>("/api/auth/users"),
   createUser: (data: { username: string; password: string; is_admin: boolean }) =>
     request<User>("/api/auth/users", { method: "POST", body: JSON.stringify(data) }),

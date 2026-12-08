@@ -42,6 +42,11 @@ def me(user: Annotated[User, Depends(get_current_user)]) -> User:
     return user
 
 
+@router.post("/refresh", response_model=Token)
+def refresh_token(user: Annotated[User, Depends(get_current_user)]) -> Token:
+    return Token(access_token=create_access_token(user.username))
+
+
 @router.get("/users", response_model=list[UserOut])
 def list_users(
     _: Annotated[User, Depends(get_current_admin)],

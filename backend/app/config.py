@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     secret_key: str = "change-me-in-production-use-long-random-string"
-    access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
+    access_token_expire_minutes: int = 60 * 24 * 90  # 90 days (auto-refreshed on use)
     database_url: str = "sqlite:////data/internet_manager.db"
 
     admin_username: str = "admin"

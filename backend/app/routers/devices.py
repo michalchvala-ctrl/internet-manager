@@ -122,13 +122,17 @@ def list_devices(
     today_map: dict[int, TrafficDaily] = {}
     if mikrotik.is_configured() and devices:
         try:
+            updated_queues = False
             for d in devices:
+                if d.mikrotik_queue_id:
+                    continue
                 try:
-                    qid = mikrotik.ensure_traffic_accounting(d.mac, d.mikrotik_queue_id)
-                    d.mikrotik_queue_id = qid
+                    d.mikrotik_queue_id = mikrotik.ensure_traffic_accounting(d.mac)
+                    updated_queues = True
                 except Exception:  # noqa: BLE001
                     pass
-            db.commit()
+            if updated_queues:
+                db.commit()
             traffic = mikrotik.get_traffic_by_mac([d.mac for d in devices])
             today_map = traffic_svc.sync_devices_traffic(db, devices, traffic)
         except Exception:  # noqa: BLE001
@@ -230,6 +234,11 @@ def delete_device(
             pass
         try:
             mikrotik.set_social_slow(device.mac, False)
+        except Exception:  # noqa: BLE001
+            pass
+    if adguard.is_configured():
+        try:
+            adguard.remove_client_by_mac(device.mac)
         except Exception:  # noqa: BLE001
             pass
     db.delete(device)

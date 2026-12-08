@@ -111,6 +111,7 @@ def start_scheduler() -> None:
         _sync_traffic,
         "interval",
         minutes=5,
+        next_run_time=datetime.now(),
         id="traffic-sync",
         replace_existing=True,
     )

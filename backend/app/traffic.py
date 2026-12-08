@@ -7,17 +7,23 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import Device, TrafficDaily, TrafficHourly
 
-TZ = ZoneInfo("Europe/Bratislava")
+
+def _tz() -> ZoneInfo:
+    try:
+        return ZoneInfo(get_settings().timezone)
+    except Exception:  # noqa: BLE001
+        return ZoneInfo("Europe/Bratislava")
 
 
 def local_today() -> date:
-    return datetime.now(TZ).date()
+    return datetime.now(_tz()).date()
 
 
 def local_now() -> datetime:
-    return datetime.now(TZ)
+    return datetime.now(_tz())
 
 
 def _get_or_create_day(db: Session, device_id: int, day: date) -> TrafficDaily:

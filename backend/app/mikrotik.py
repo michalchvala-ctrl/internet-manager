@@ -382,12 +382,11 @@ def _ensure_fasttrack_skips_marked(api: Any) -> None:
 
 def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) -> str:
     """
-    Create prerouting mangle rules for per-MAC upload/download byte counters.
-    Prerouting runs BEFORE filter/forward FastTrack, so marked connections skip FastTrack
-    and every packet in both directions is counted directly on the mangle rules:
-      - pre-src-conn: marks the bidirectional connection on first packet from MAC
-      - pre-up:       counts upload bytes (packets from MAC)
-      - pre-conn-pkt: counts total bytes (upload + download) for the marked connection
+    Create mangle rules for per-MAC WAN upload/download byte counters:
+      - prerouting / pre-src-conn: marks connection BEFORE filter/forward FastTrack
+        so marked connections skip FastTrack.
+      - forward / fwd-up & fwd-down: run AFTER filter/forward, so packets dropped
+        while internet is blocked are NOT counted (and only real WAN traffic counts).
     Returns a marker id (`mangle:<mark>`) stored in Device.mikrotik_queue_id.
     """
     del existing_queue_id
@@ -397,10 +396,12 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
 
     with mikrotik_api() as api:
         _ensure_fasttrack_skips_marked(api)
+        has_wan = _has_wan_list(api)
         mangle = api.path("/ip/firewall/mangle")
 
-        wanted_rules = [
+        wanted_rules: list[dict[str, Any]] = [
             {
+                "chain": "prerouting",
                 "action": "mark-connection",
                 "key": "pre-src-conn",
                 "params": {
@@ -410,32 +411,62 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
                     "passthrough": "yes",
                 },
             },
-            {
-                "action": "passthrough",
-                "key": "pre-up",
-                "params": {
-                    "connection-mark": mark,
-                    "src-mac-address": mac,
-                },
-            },
-            {
-                "action": "mark-packet",
-                "key": "pre-conn-pkt",
-                "params": {
-                    "new-packet-mark": mark,
-                    "connection-mark": mark,
-                    "passthrough": "yes",
-                },
-            },
         ]
-        wanted_comments = {f"{comment}|{spec['key']}" for spec in wanted_rules}
+        if has_wan:
+            wanted_rules.extend(
+                [
+                    {
+                        "chain": "forward",
+                        "action": "passthrough",
+                        "key": "fwd-up",
+                        "params": {
+                            "connection-mark": mark,
+                            "out-interface-list": "WAN",
+                        },
+                    },
+                    {
+                        "chain": "forward",
+                        "action": "passthrough",
+                        "key": "fwd-down",
+                        "params": {
+                            "connection-mark": mark,
+                            "in-interface-list": "WAN",
+                        },
+                    },
+                ]
+            )
+        else:
+            wanted_rules.extend(
+                [
+                    {
+                        "chain": "forward",
+                        "action": "passthrough",
+                        "key": "fwd-up",
+                        "params": {
+                            "connection-mark": mark,
+                            "src-mac-address": mac,
+                        },
+                    },
+                    {
+                        "chain": "forward",
+                        "action": "passthrough",
+                        "key": "fwd-total",
+                        "params": {
+                            "connection-mark": mark,
+                        },
+                    },
+                ]
+            )
+
+        wanted_by_comment = {f"{comment}|{spec['key']}": spec["chain"] for spec in wanted_rules}
 
         # Clean up legacy/obsolete mangle rules for this MAC
         present: set[str] = set()
         for row in list(mangle):
             c = str(row.get("comment") or "")
             if c == comment or c.startswith(f"{comment}|"):
-                if c not in wanted_comments or row.get("chain") != "prerouting":
+                expected_chain = wanted_by_comment.get(c)
+                if not expected_chain or row.get("chain") != expected_chain:
                     try:
                         mangle.remove(row[".id"])
                     except TrapError:
@@ -449,7 +480,7 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
                 continue
             try:
                 mangle.add(
-                    chain="prerouting",
+                    chain=spec["chain"],
                     action=spec["action"],
                     comment=tagged,
                     **spec["params"],
@@ -462,7 +493,7 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
 
 def get_traffic_by_mac(macs: list[str]) -> dict[str, dict[str, int]]:
     """
-    Returns {MAC: {upload_bytes, download_bytes}} from prerouting mangle counters.
+    Returns {MAC: {upload_bytes, download_bytes}} from post-filter forward mangle counters.
     """
     wanted = {normalize_mac(m) for m in macs}
     out: dict[str, dict[str, int]] = {m: {"upload_bytes": 0, "download_bytes": 0} for m in wanted}
@@ -470,6 +501,7 @@ def get_traffic_by_mac(macs: list[str]) -> dict[str, dict[str, int]]:
         return out
 
     up_map: dict[str, int] = {}
+    down_map: dict[str, int] = {}
     total_map: dict[str, int] = {}
 
     with mikrotik_api() as api:
@@ -488,15 +520,19 @@ def get_traffic_by_mac(macs: list[str]) -> dict[str, dict[str, int]]:
                 b = int(row.get("bytes") or 0)
             except (TypeError, ValueError):
                 b = 0
-            if key == "pre-up":
+            if key == "fwd-up":
                 up_map[mac] = b
-            elif key == "pre-conn-pkt":
+            elif key == "fwd-down":
+                down_map[mac] = b
+            elif key == "fwd-total":
                 total_map[mac] = b
 
     for mac in wanted:
         up = up_map.get(mac, 0)
-        total = total_map.get(mac, 0)
-        down = max(0, total - up)
+        if mac in down_map:
+            down = down_map[mac]
+        else:
+            down = max(0, total_map.get(mac, 0) - up)
         out[mac] = {"upload_bytes": up, "download_bytes": down}
     return out
 

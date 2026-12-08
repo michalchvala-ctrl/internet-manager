@@ -416,9 +416,9 @@ def ensure_traffic_accounting(mac: str, existing_queue_id: str | None = None) ->
             wanted_rules.extend(
                 [
                     {
-                        "chain": "forward",
+                        "chain": "postrouting",
                         "action": "passthrough",
-                        "key": "fwd-up",
+                        "key": "post-up",
                         "params": {
                             "connection-mark": mark,
                             "out-interface-list": "WAN",
@@ -520,7 +520,7 @@ def get_traffic_by_mac(macs: list[str]) -> dict[str, dict[str, int]]:
                 b = int(row.get("bytes") or 0)
             except (TypeError, ValueError):
                 b = 0
-            if key == "fwd-up":
+            if key in {"post-up", "fwd-up"}:
                 up_map[mac] = b
             elif key == "fwd-down":
                 down_map[mac] = b

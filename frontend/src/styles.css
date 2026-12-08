@@ -31,6 +31,7 @@ body {
   margin: 0;
   font-family: var(--font);
   color: var(--ink);
+  overflow-x: hidden;
   background:
     radial-gradient(1200px 600px at 10% -10%, rgba(46, 184, 160, 0.22), transparent 55%),
     radial-gradient(900px 500px at 100% 0%, rgba(240, 180, 41, 0.12), transparent 50%),
@@ -244,6 +245,8 @@ a {
   padding: 18px 16px 16px;
   animation: rise 0.35s ease both;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 @keyframes rise {
@@ -263,6 +266,11 @@ a {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
+}
+
+.device-head-main {
+  min-width: 0;
+  flex: 1;
 }
 
 .device-head h2 {
@@ -294,15 +302,27 @@ a {
   color: var(--muted);
 }
 
+.traffic-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .traffic-reset {
   appearance: none;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.04);
   color: var(--muted);
   border-radius: 999px;
-  padding: 4px 10px;
-  font-size: 0.75rem;
+  padding: 5px 11px;
+  font-size: 0.78rem;
   cursor: pointer;
+}
+
+.traffic-reset.active {
+  border-color: rgba(46, 184, 160, 0.5);
+  background: rgba(46, 184, 160, 0.16);
+  color: var(--ink);
 }
 
 .traffic-today {
@@ -311,42 +331,75 @@ a {
 }
 
 .traffic-history {
-  margin-top: 10px;
+  margin-bottom: 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 10px;
+  padding: 12px;
   background: rgba(0, 0, 0, 0.18);
   display: grid;
   gap: 14px;
+  width: 100%;
+  min-width: 0;
 }
 
 .chart-block {
-  padding: 4px 2px 2px;
+  padding: 2px 0;
+  min-width: 0;
+}
+
+.chart-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
 }
 
 .chart-title {
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   font-weight: 650;
-  margin-bottom: 8px;
+  color: var(--ink);
+}
+
+.chart-peak {
+  font-size: 0.74rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-peak strong {
   color: var(--ink);
 }
 
 .chart-bars {
   display: flex;
   align-items: flex-end;
-  gap: 3px;
-  height: 120px;
-  padding: 0 2px 4px;
-  overflow-x: auto;
+  gap: 2px;
+  height: 112px;
+  padding: 0 0 2px;
+  width: 100%;
+  overflow: hidden;
 }
 
 .chart-col {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
   flex: 1 1 0;
-  min-width: 10px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   height: 100%;
+  border-radius: 4px;
+}
+
+.chart-col.active {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .chart-bar-wrap {
@@ -358,10 +411,10 @@ a {
 }
 
 .chart-bar {
-  width: 70%;
+  width: 78%;
   max-width: 18px;
   min-height: 2px;
-  border-radius: 4px 4px 2px 2px;
+  border-radius: 3px 3px 1px 1px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -383,17 +436,26 @@ a {
 
 .chart-label {
   margin-top: 4px;
-  font-size: 0.55rem;
+  height: 12px;
+  font-size: 0.62rem;
   color: var(--muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .chart-legend {
   display: flex;
-  gap: 12px;
-  margin-top: 4px;
-  font-size: 0.7rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 0.72rem;
   color: var(--muted);
+}
+
+.chart-tap-hint {
+  margin-left: auto;
+  opacity: 0.75;
 }
 
 .lg-down::before,
@@ -479,7 +541,7 @@ a {
 
 .seg-btn.active {
   background: rgba(255, 255, 255, 0.12);
-  color: var(--text);
+  color: var(--ink);
 }
 
 .toggle-row.on .seg-btn.active {
@@ -503,15 +565,26 @@ a {
 }
 
 .schedule-panel {
-  margin-top: 10px;
-  margin-left: -4px;
-  margin-right: -4px;
+  margin-bottom: 14px;
   padding: 12px;
   border-radius: 14px;
   border: 1px solid var(--line);
-  background: rgba(0, 0, 0, 0.16);
-  width: calc(100% + 8px);
+  background: rgba(0, 0, 0, 0.18);
+  width: 100%;
+  min-width: 0;
   box-sizing: border-box;
+}
+
+.schedule-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.schedule-header strong {
+  font-size: 0.92rem;
 }
 
 .sched-chip {
@@ -535,26 +608,113 @@ a {
 }
 
 .preset-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 12px;
 }
 
 .preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
   border: 1px solid rgba(61, 186, 122, 0.35);
   background: var(--ok-dim);
-  color: var(--text);
-  border-radius: 999px;
-  padding: 8px 12px;
+  color: var(--ink);
+  border-radius: 12px;
+  padding: 9px 11px;
   font: inherit;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
 }
 
+.preset-btn small {
+  font-weight: 400;
+  font-size: 0.7rem;
+  color: var(--muted);
+  line-height: 1.25;
+}
+
 .preset-btn:disabled {
   opacity: 0.55;
+  cursor: wait;
+}
+
+.sched-mobile-list {
+  display: none;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.sched-mobile-item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-left-width: 4px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sched-mobile-item.act-inet-on,
+.sched-mobile-item.act-soc-on {
+  border-left-color: var(--ok);
+}
+
+.sched-mobile-item.act-inet-off,
+.sched-mobile-item.act-soc-off {
+  border-left-color: var(--bad);
+}
+
+.sched-mobile-item.act-soc-slow {
+  border-left-color: var(--accent-2);
+}
+
+.sched-mobile-time {
+  font-size: 1rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.sched-mobile-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sched-mobile-info strong {
+  font-size: 0.86rem;
+  color: var(--ink);
+}
+
+.sched-mobile-info small {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.sched-del-btn {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(232, 93, 93, 0.35);
+  background: rgba(232, 93, 93, 0.14);
+  color: #ffb4b4;
+  font-size: 0.85rem;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.sched-del-btn:disabled {
+  opacity: 0.5;
   cursor: wait;
 }
 
@@ -652,6 +812,28 @@ a {
 .schedule-form {
   display: grid;
   gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.schedule-form-title {
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.day-quick-picks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.day-grid-7 {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .day-picks {
@@ -662,24 +844,26 @@ a {
 
 .day-chip {
   border: 1px solid var(--line);
-  background: transparent;
+  background: rgba(255, 255, 255, 0.03);
   color: var(--muted);
-  border-radius: 999px;
-  padding: 6px 10px;
+  border-radius: 10px;
+  padding: 8px 4px;
   font: inherit;
-  font-size: 0.75rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-align: center;
   cursor: pointer;
 }
 
 .day-chip.on {
-  border-color: rgba(61, 186, 122, 0.45);
+  border-color: rgba(61, 186, 122, 0.5);
   background: var(--ok-dim);
-  color: var(--text);
+  color: var(--ink);
 }
 
 .schedule-row {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: minmax(105px, auto) 1fr auto;
   gap: 8px;
   align-items: center;
 }
@@ -689,9 +873,31 @@ a {
   font: inherit;
   border-radius: 10px;
   border: 1px solid var(--line);
-  background: rgba(0, 0, 0, 0.25);
-  color: var(--text);
-  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--ink);
+  padding: 10px 10px;
+  min-height: 42px;
+  width: 100%;
+  min-width: 0;
+}
+
+.schedule-add-btn {
+  min-height: 42px;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .week-cal {
+    display: none;
+  }
+
+  .sched-mobile-list {
+    display: grid;
+  }
+
+  .preset-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 520px) {
@@ -700,16 +906,12 @@ a {
   }
 
   .schedule-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: 112px 1fr;
   }
 
-  .week-cal {
-    gap: 3px;
-  }
-
-  .sched-chip {
-    font-size: 0.58rem;
-    padding: 4px 2px;
+  .schedule-add-btn {
+    grid-column: 1 / -1;
+    width: 100%;
   }
 }
 

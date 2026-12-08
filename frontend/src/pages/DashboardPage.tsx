@@ -115,6 +115,21 @@ function socialModeOf(device: Device): SocialMode {
   return "on";
 }
 
+function formatDaysSummary(daysStr: string): string {
+  const set = new Set(
+    daysStr
+      .split(",")
+      .map((d) => d.trim())
+      .filter(Boolean),
+  );
+  if (set.size === 7) return "Každý deň";
+  if (set.size === 5 && ["0", "1", "2", "3", "4"].every((d) => set.has(d))) return "Po–Pi";
+  if (set.size === 2 && set.has("5") && set.has("6")) return "So–Ne";
+  return DAY_LABELS.filter((d) => set.has(d.id))
+    .map((d) => d.short)
+    .join(", ");
+}
+
 function rulesForDay(rules: ScheduleRule[], dayId: string): ScheduleRule[] {
   return rules
     .filter((r) =>
@@ -448,7 +463,7 @@ export function DashboardPage() {
                 style={{ animationDelay: `${i * 40}ms` }}
               >
                 <div className="device-head">
-                  <div>
+                  <div className="device-head-main">
                     <h2>{device.name}</h2>
                     <div className="device-meta">{device.mac}</div>
                     <div className="traffic-row">
@@ -458,220 +473,282 @@ export function DashboardPage() {
                       >
                         Dnes ↓ {formatBytes(todayDown)} · ↑ {formatBytes(todayUp)}
                       </span>
-                      <button
-                        type="button"
-                        className="traffic-reset"
-                        onClick={() => void openHistory(device.id)}
-                      >
-                        {historyOpen === device.id ? "Skryť graf" : "Graf"}
-                      </button>
-                      <button
-                        type="button"
-                        className="traffic-reset"
-                        onClick={() => void openSchedules(device.id)}
-                      >
-                        {schedOpen === device.id ? "Skryť čas" : "Rozvrh"}
-                      </button>
-                    </div>
-                    <div className="device-meta traffic-live" title="Živé počítadlo MikroTik queue">
-                      MikroTik queue Σ {formatBytes(liveTotal)}
-                      {liveTotal === 0
-                        ? " · ešte 0 – po update otvor stránku a chvíľu používaj net"
-                        : ""}
-                    </div>
-                    {historyOpen === device.id && (
-                      <div className="traffic-history">
-                        {historyLoading === device.id || !history[device.id] ? (
-                          <div className="device-meta">Načítavam graf…</div>
-                        ) : (
-                          <>
-                            <TrafficBars
-                              title="Dnes po hodinách"
-                              emptyHint="Ešte žiadne hodinové dáta – sync každých 5 min. Použi net a obnov."
-                              points={(history[device.id].hours ?? []).map((h) => ({
-                                label: `${String(h.hour).padStart(2, "0")}`,
-                                download: h.download_bytes,
-                                upload: h.upload_bytes,
-                              }))}
-                            />
-                            <TrafficBars
-                              title="Posledných 14 dní"
-                              points={(history[device.id].days ?? []).map((d) => ({
-                                label: d.day.slice(5),
-                                download: d.download_bytes,
-                                upload: d.upload_bytes,
-                              }))}
-                            />
-                          </>
-                        )}
+                      <div className="traffic-actions">
+                        <button
+                          type="button"
+                          className={`traffic-reset${historyOpen === device.id ? " active" : ""}`}
+                          onClick={() => void openHistory(device.id)}
+                        >
+                          {historyOpen === device.id ? "Skryť graf" : "Graf"}
+                        </button>
+                        <button
+                          type="button"
+                          className={`traffic-reset${schedOpen === device.id ? " active" : ""}`}
+                          onClick={() => void openSchedules(device.id)}
+                        >
+                          {schedOpen === device.id ? "Skryť rozvrh" : "Rozvrh"}
+                        </button>
                       </div>
-                    )}
-                    {schedOpen === device.id && (
-                      <div className="schedule-panel">
-                        <div className="device-meta" style={{ marginBottom: 10 }}>
-                          Týždenný rozvrh · {status?.timezone ?? "Europe/Bratislava"} · beží v
-                          Dockeri bez appky
-                        </div>
-
-                        <div className="preset-row">
-                          {PRESETS.map((p) => (
-                            <button
-                              key={p.id}
-                              type="button"
-                              className="preset-btn"
-                              title={p.hint}
-                              disabled={busyId === `${device.id}-preset`}
-                              onClick={() => void applyPreset(device.id, p)}
-                            >
-                              {p.label}
-                            </button>
-                          ))}
-                        </div>
-
-                        {schedLoading === device.id ? (
-                          <div className="device-meta">Načítavam…</div>
-                        ) : (
-                          <div className="week-cal" role="grid" aria-label="Týždenný rozvrh">
-                            {DAY_LABELS.map((d) => {
-                              const dayRules = rulesForDay(schedules[device.id] ?? [], d.id);
-                              const selected = newDays.includes(d.id);
-                              const isToday = d.id === todayWeekday;
-                              return (
-                                <div
-                                  key={d.id}
-                                  className={`week-col${selected ? " selected" : ""}${
-                                    isToday ? " today" : ""
-                                  }${focusDay === d.id ? " focus" : ""}`}
-                                >
-                                  <button
-                                    type="button"
-                                    className="week-col-head"
-                                    onClick={() => {
-                                      setFocusDay(d.id);
-                                      setNewDays((prev) =>
-                                        prev.length === 1 && prev[0] === d.id
-                                          ? prev
-                                          : [d.id],
-                                      );
-                                    }}
-                                    onDoubleClick={() =>
-                                      setNewDays((prev) =>
-                                        prev.includes(d.id)
-                                          ? prev.filter((x) => x !== d.id)
-                                          : [...prev, d.id],
-                                      )
-                                    }
-                                    title="Klik = tento deň · Dvojklik = pridať/odoberať zo výberu"
-                                  >
-                                    {d.short}
-                                  </button>
-                                  <div className="week-col-body">
-                                    {dayRules.map((rule) => (
-                                      <button
-                                        key={`${rule.id}-${d.id}`}
-                                        type="button"
-                                        className={`sched-chip ${ACTION_CLASS[rule.action] ?? ""}`}
-                                        title={`${ACTION_LABEL[rule.action]} · ťukni = zmazať`}
-                                        disabled={busyId === `${device.id}-sched-${rule.id}`}
-                                        onClick={() => {
-                                          if (
-                                            window.confirm(
-                                              `Zmazať ${rule.time} ${ACTION_LABEL[rule.action]}?`,
-                                            )
-                                          ) {
-                                            void removeSchedule(device.id, rule.id);
-                                          }
-                                        }}
-                                      >
-                                        <span>{rule.time}</span>
-                                        <span>{ACTION_SHORT[rule.action] ?? rule.action}</span>
-                                      </button>
-                                    ))}
-                                    {dayRules.length === 0 && (
-                                      <span className="week-empty">—</span>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        <div className="schedule-form">
-                          <div className="day-picks">
-                            <button
-                              type="button"
-                              className="day-chip"
-                              onClick={() => setNewDays(["0", "1", "2", "3", "4"])}
-                            >
-                              Po–Pi
-                            </button>
-                            <button
-                              type="button"
-                              className="day-chip"
-                              onClick={() => setNewDays(["5", "6"])}
-                            >
-                              So–Ne
-                            </button>
-                            <button
-                              type="button"
-                              className="day-chip"
-                              onClick={() => setNewDays(["0", "1", "2", "3", "4", "5", "6"])}
-                            >
-                              Každý deň
-                            </button>
-                            {DAY_LABELS.map((d) => (
-                              <button
-                                key={d.id}
-                                type="button"
-                                className={`day-chip${newDays.includes(d.id) ? " on" : ""}`}
-                                onClick={() =>
-                                  setNewDays((prev) =>
-                                    prev.includes(d.id)
-                                      ? prev.filter((x) => x !== d.id)
-                                      : [...prev, d.id],
-                                  )
-                                }
-                              >
-                                {d.short}
-                              </button>
-                            ))}
-                          </div>
-                          <div className="schedule-row">
-                            <input
-                              type="time"
-                              value={newTime}
-                              onChange={(e) => setNewTime(e.target.value)}
-                            />
-                            <select
-                              value={newAction}
-                              onChange={(e) => setNewAction(e.target.value as ScheduleAction)}
-                            >
-                              {Object.entries(ACTION_LABEL).map(([k, label]) => (
-                                <option key={k} value={k}>
-                                  {label}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={busyId === `${device.id}-sched-add`}
-                              onClick={() => void addSchedule(device.id)}
-                            >
-                              Pridať
-                            </button>
-                          </div>
-                          <div className="device-meta">
-                            Tip: preset „Večer Po–Pi“ = sociálne 20:00 OFF, internet 21:00 OFF,
-                            ráno 07:00 ON.
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                    </div>
+                    <div className="device-meta traffic-live" title="Živé WAN počítadlo MikroTik">
+                      MikroTik WAN Σ {formatBytes(liveTotal)}
+                    </div>
                   </div>
                   <span className="cat">{CATEGORY_LABEL[device.category] ?? device.category}</span>
                 </div>
+
+                {historyOpen === device.id && (
+                  <div className="traffic-history">
+                    {historyLoading === device.id || !history[device.id] ? (
+                      <div className="device-meta">Načítavam graf…</div>
+                    ) : (
+                      <>
+                        <TrafficBars
+                          title="Dnes po hodinách"
+                          labelStep={4}
+                          emptyHint="Ešte žiadne hodinové dáta – sync každých 5 min."
+                          points={(history[device.id].hours ?? []).map((h) => ({
+                            label: `${String(h.hour).padStart(2, "0")}`,
+                            fullLabel: `${String(h.hour).padStart(2, "0")}:00`,
+                            download: h.download_bytes,
+                            upload: h.upload_bytes,
+                          }))}
+                        />
+                        <TrafficBars
+                          title="Posledných 14 dní"
+                          labelStep={2}
+                          points={(history[device.id].days ?? []).map((d) => ({
+                            label: d.day.slice(8),
+                            fullLabel: d.day.slice(5),
+                            download: d.download_bytes,
+                            upload: d.upload_bytes,
+                          }))}
+                        />
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {schedOpen === device.id && (
+                  <div className="schedule-panel">
+                    <div className="schedule-header">
+                      <strong>Týždenný rozvrh</strong>
+                      <span className="device-meta">
+                        {status?.timezone ?? "Europe/Bratislava"}
+                      </span>
+                    </div>
+
+                    <div className="preset-row">
+                      {PRESETS.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className="preset-btn"
+                          title={p.hint}
+                          disabled={busyId === `${device.id}-preset`}
+                          onClick={() => void applyPreset(device.id, p)}
+                        >
+                          <span>{p.label}</span>
+                          <small>{p.hint}</small>
+                        </button>
+                      ))}
+                    </div>
+
+                    {schedLoading === device.id ? (
+                      <div className="device-meta">Načítavam…</div>
+                    ) : (
+                      <>
+                        {/* Desktop: 7-day calendar grid */}
+                        <div className="week-cal" role="grid" aria-label="Týždenný rozvrh">
+                          {DAY_LABELS.map((d) => {
+                            const dayRules = rulesForDay(schedules[device.id] ?? [], d.id);
+                            const selected = newDays.includes(d.id);
+                            const isToday = d.id === todayWeekday;
+                            return (
+                              <div
+                                key={d.id}
+                                className={`week-col${selected ? " selected" : ""}${
+                                  isToday ? " today" : ""
+                                }${focusDay === d.id ? " focus" : ""}`}
+                              >
+                                <button
+                                  type="button"
+                                  className="week-col-head"
+                                  onClick={() => {
+                                    setFocusDay(d.id);
+                                    setNewDays((prev) =>
+                                      prev.length === 1 && prev[0] === d.id
+                                        ? prev
+                                        : [d.id],
+                                    );
+                                  }}
+                                  onDoubleClick={() =>
+                                    setNewDays((prev) =>
+                                      prev.includes(d.id)
+                                        ? prev.filter((x) => x !== d.id)
+                                        : [...prev, d.id],
+                                    )
+                                  }
+                                  title="Klik = tento deň · Dvojklik = pridať/odobrať"
+                                >
+                                  {d.short}
+                                </button>
+                                <div className="week-col-body">
+                                  {dayRules.map((rule) => (
+                                    <button
+                                      key={`${rule.id}-${d.id}`}
+                                      type="button"
+                                      className={`sched-chip ${ACTION_CLASS[rule.action] ?? ""}`}
+                                      title={`${ACTION_LABEL[rule.action]} · ťukni = zmazať`}
+                                      disabled={busyId === `${device.id}-sched-${rule.id}`}
+                                      onClick={() => {
+                                        if (
+                                          window.confirm(
+                                            `Zmazať ${rule.time} ${ACTION_LABEL[rule.action]}?`,
+                                          )
+                                        ) {
+                                          void removeSchedule(device.id, rule.id);
+                                        }
+                                      }}
+                                    >
+                                      <span>{rule.time}</span>
+                                      <span>{ACTION_SHORT[rule.action] ?? rule.action}</span>
+                                    </button>
+                                  ))}
+                                  {dayRules.length === 0 && (
+                                    <span className="week-empty">—</span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Mobile: clean readable list of rules */}
+                        <div className="sched-mobile-list">
+                          {(schedules[device.id] ?? []).length === 0 ? (
+                            <div className="device-meta" style={{ textAlign: "center", padding: "8px 0" }}>
+                              Zatiaľ žiadne pravidlá – použi predvoľbu alebo pridaj nižšie.
+                            </div>
+                          ) : (
+                            [...(schedules[device.id] ?? [])]
+                              .sort((a, b) => a.time.localeCompare(b.time))
+                              .map((rule) => (
+                                <div
+                                  key={rule.id}
+                                  className={`sched-mobile-item ${ACTION_CLASS[rule.action] ?? ""}`}
+                                >
+                                  <div className="sched-mobile-time">{rule.time}</div>
+                                  <div className="sched-mobile-info">
+                                    <strong>{ACTION_LABEL[rule.action] ?? rule.action}</strong>
+                                    <small>{formatDaysSummary(rule.days)}</small>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="sched-del-btn"
+                                    aria-label={`Zmazať ${rule.time} ${ACTION_LABEL[rule.action]}`}
+                                    disabled={busyId === `${device.id}-sched-${rule.id}`}
+                                    onClick={() => {
+                                      if (
+                                        window.confirm(
+                                          `Zmazať ${rule.time} ${ACTION_LABEL[rule.action]} (${formatDaysSummary(rule.days)})?`,
+                                        )
+                                      ) {
+                                        void removeSchedule(device.id, rule.id);
+                                      }
+                                    }}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              ))
+                          )}
+                        </div>
+                      </>
+                    )}
+
+                    <div className="schedule-form">
+                      <div className="schedule-form-title">Nové pravidlo</div>
+                      <div className="day-quick-picks">
+                        <button
+                          type="button"
+                          className={`day-chip${
+                            newDays.length === 5 &&
+                            ["0", "1", "2", "3", "4"].every((d) => newDays.includes(d))
+                              ? " on"
+                              : ""
+                          }`}
+                          onClick={() => setNewDays(["0", "1", "2", "3", "4"])}
+                        >
+                          Po–Pi
+                        </button>
+                        <button
+                          type="button"
+                          className={`day-chip${
+                            newDays.length === 2 &&
+                            newDays.includes("5") &&
+                            newDays.includes("6")
+                              ? " on"
+                              : ""
+                          }`}
+                          onClick={() => setNewDays(["5", "6"])}
+                        >
+                          So–Ne
+                        </button>
+                        <button
+                          type="button"
+                          className={`day-chip${newDays.length === 7 ? " on" : ""}`}
+                          onClick={() => setNewDays(["0", "1", "2", "3", "4", "5", "6"])}
+                        >
+                          Každý deň
+                        </button>
+                      </div>
+                      <div className="day-grid-7">
+                        {DAY_LABELS.map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            className={`day-chip${newDays.includes(d.id) ? " on" : ""}`}
+                            onClick={() =>
+                              setNewDays((prev) =>
+                                prev.includes(d.id)
+                                  ? prev.filter((x) => x !== d.id)
+                                  : [...prev, d.id],
+                              )
+                            }
+                          >
+                            {d.short}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="schedule-row">
+                        <input
+                          type="time"
+                          value={newTime}
+                          onChange={(e) => setNewTime(e.target.value)}
+                        />
+                        <select
+                          value={newAction}
+                          onChange={(e) => setNewAction(e.target.value as ScheduleAction)}
+                        >
+                          {Object.entries(ACTION_LABEL).map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn schedule-add-btn"
+                          disabled={busyId === `${device.id}-sched-add`}
+                          onClick={() => void addSchedule(device.id)}
+                        >
+                          + Pridať
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <div className="toggles">
                   <div className={`toggle-row ${inetOn ? "on" : "off"}${inetBusy ? " busy" : ""}`}>
